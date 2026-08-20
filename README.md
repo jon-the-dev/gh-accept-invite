@@ -18,7 +18,7 @@ gh extension install jon-the-dev/gh-accept-invite
 ```sh
 gh accept-invite                              # list everything pending
 gh accept-invite list --owner acme-corp       # list one org's invitations
-gh accept-invite accept --match '\-011\-'     # accept a subset
+gh accept-invite accept --match 011           # accept a subset
 gh accept-invite accept --all --dry-run       # preview the full sweep
 gh accept-invite decline --match 'sandbox'    # decline the noise
 ```
@@ -38,8 +38,21 @@ gh accept-invite decline --match 'sandbox'    # decline the noise
 
 | Flag | Effect |
 | --- | --- |
-| `--match REGEX` | Keep invitations whose `owner/repo` matches this extended regex. |
-| `--owner LOGIN` | Keep invitations from this owner (exact match). |
+| `--match TERMS` | Fuzzy match against `owner/repo`. |
+| `--owner LOGIN` | Keep invitations from this owner (case-insensitive exact match). |
+
+Matching is case-insensitive and ignores separators on both sides, so any of
+`potion-voice`, `potionvoice`, or `POTION_VOICE` select the same repo. Whitespace
+splits the query into terms that must *all* match, in any order:
+
+```sh
+gh accept-invite list --match 011              # every repo with 011 in the name
+gh accept-invite list --match 'potion voice'   # acme/voice-potion-api matches too
+```
+
+This is deliberately not regex. Repository names are full of hyphens and dots, which
+are regex metacharacters, so anything useful needed escaping — `'\-011\-'` to select
+a batch.
 | `--all` | Act on every pending invitation. |
 
 `accept` and `decline` refuse to run without one of the three, so a mistyped command
@@ -75,7 +88,20 @@ gh accept-invite accept --all --yes         # acts
   org rejects, a revoked scope, a rate limit — fails on every invitation, and
   replaying the same 403 once per repo buries the one line that matters.
 
-## If every accept returns 403
+## Troubleshooting
+
+### Check the web UI when the error explains nothing
+
+The API is not always candid about *why* an invitation won't accept. Org-level
+policies — enforced two-factor auth is the usual one — can block acceptance while the
+API returns a bare error that never names the policy. The web interface does name it.
+
+So if a run fails and the message doesn't tell you what to change, open the
+invitation at `https://github.com/<owner>` in a browser and read the banner there
+before debugging anything locally. If the browser accepts an invitation the CLI
+can't, the difference is your credential or an org policy, not this extension.
+
+### Every accept returns 403
 
 `gh` prefers `$GITHUB_TOKEN` over the credential from `gh auth login`. If that env var
 holds a classic PAT, an enterprise policy can reject it for every request while the

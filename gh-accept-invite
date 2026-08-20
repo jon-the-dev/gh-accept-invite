@@ -65,9 +65,9 @@ usage() {
 gh-accept-invite — triage pending GitHub repository invitations in bulk.
 
 Usage:
-  gh accept-invite [list]      [--match REGEX] [--owner LOGIN]
-  gh accept-invite accept      [--match REGEX] [--owner LOGIN] [--all] [--yes] [--dry-run]
-  gh accept-invite decline     [--match REGEX] [--owner LOGIN] [--all] [--yes] [--dry-run]
+  gh accept-invite [list]      [--match TERMS] [--owner LOGIN]
+  gh accept-invite accept      [--match TERMS] [--owner LOGIN] [--all] [--yes] [--dry-run]
+  gh accept-invite decline     [--match TERMS] [--owner LOGIN] [--all] [--yes] [--dry-run]
 
 Commands:
   list        Show pending invitations. The default when no command is given.
@@ -76,8 +76,11 @@ Commands:
               must send a new invitation.
 
 Selection:
-  --match REGEX   Keep invitations whose owner/repo matches this extended regex.
-  --owner LOGIN   Keep invitations from this owner (exact match).
+  --match TERMS   Fuzzy match against owner/repo. Case-insensitive, and separators
+                  are ignored on both sides, so "potionvoice" finds "potion-voice".
+                  Whitespace splits TERMS into several terms that must all match,
+                  in any order: --match "potion voice" finds acme/voice-potion-api.
+  --owner LOGIN   Keep invitations from this owner (case-insensitive exact match).
   --all           Act on every pending invitation. Required by accept and decline
                   when no --match or --owner is given, so a bare command cannot
                   sweep the whole queue by accident.
@@ -91,14 +94,19 @@ Options:
 
 Examples:
   gh accept-invite
-  gh accept-invite list --owner surge-ai
-  gh accept-invite accept --match '\-011\-'
+  gh accept-invite list --owner acme-corp
+  gh accept-invite accept --match 011
+  gh accept-invite accept --match 'potion voice'
   gh accept-invite accept --all --dry-run
-  gh accept-invite decline --match 'sandbox|scratch'
+  gh accept-invite decline --match sandbox
 
 Notes:
   Invitations expire 7 days after they are sent. Expired ones are marked in the
   listing and skipped by accept and decline, since the API rejects them.
+
+  If everything fails and the error does not explain why, open the invitation in a
+  browser. Org policies such as enforced two-factor auth block acceptance with a
+  message the web UI shows and the API response does not.
 EOF
 }
 
@@ -115,7 +123,7 @@ while [ $# -gt 0 ]; do
       [ -n "$CMD" ] && die "unexpected argument: $1 (command already set to '$CMD')"
       CMD="$1"
       ;;
-    --match)   [ $# -ge 2 ] || die "--match needs a regex"; MATCH="$2"; shift ;;
+    --match)   [ $# -ge 2 ] || die "--match needs one or more terms"; MATCH="$2"; shift ;;
     --owner)   [ $# -ge 2 ] || die "--owner needs a login"; OWNER="$2"; shift ;;
     --all)     ALL=1 ;;
     -n|--dry-run) DRY_RUN=1 ;;
@@ -149,11 +157,32 @@ if ! gh api --paginate "$API_PATH" --jq "$TSV_QUERY" > "$ALL_TSV" 2> "$ERR_LOG";
   die "could not read $API_PATH (is gh authenticated with the 'repo' scope?)"
 fi
 
-awk -F'\t' -v re="$MATCH" -v own="$OWNER" '
-  re  != "" && $2 !~ re  { next }
-  own != "" && $3 != own { next }
-                         { print }
-' "$ALL_TSV" > "$SEL_TSV" || die "invalid --match regex: $MATCH"
+# Fuzzy match, deliberately not regex: repository names are full of hyphens and dots,
+# which are regex metacharacters, so every useful pattern needed escaping. Folding
+# case and dropping separators on both sides means "potionvoice", "potion-voice", and
+# "POTION VOICE" all select the same repo.
+awk -F'\t' -v query="$MATCH" -v own="$OWNER" '
+  function fold(s) {
+    s = tolower(s)
+    gsub(/[^a-z0-9]/, "", s)
+    return s
+  }
+  BEGIN {
+    n = split(query, raw, " ")
+    for (i = 1; i <= n; i++) {
+      t = fold(raw[i])
+      if (t != "") terms[++nterms] = t
+    }
+    owner_folded = tolower(own)
+  }
+  {
+    if (own != "" && tolower($3) != owner_folded) next
+    haystack = fold($2)
+    for (i = 1; i <= nterms; i++)
+      if (index(haystack, terms[i]) == 0) next
+    print
+  }
+' "$ALL_TSV" > "$SEL_TSV" || die "could not filter the invitation list"
 
 TOTAL=$(count_lines "$ALL_TSV")
 SELECTED=$(count_lines "$SEL_TSV")
@@ -278,6 +307,12 @@ if [ "$aborted" -eq 1 ]; then
   if grep -qi 'personal access token' "$ERR_LOG" && [ -n "${GITHUB_TOKEN:-}" ]; then
     dim "gh is using \$GITHUB_TOKEN. To retry with gh's own OAuth credential:"
     dim "  env -u GITHUB_TOKEN gh accept-invite $CMD ..."
+  else
+    # Org policies — enforced 2FA above all — block acceptance while the API returns
+    # an error that never names the policy. The web UI does name it.
+    dim "If the error above does not explain itself, open the invitation in a browser:"
+    dim "  https://github.com/$owner"
+    dim "Org policies such as enforced two-factor auth are reported there, not by the API."
   fi
 fi
 

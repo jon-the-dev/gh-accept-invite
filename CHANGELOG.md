@@ -7,6 +7,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-08-20
+
+### Changed
+
+- **Breaking.** `--match` takes fuzzy terms instead of an extended regex. Matching
+  folds case and drops separators on both sides, so `potionvoice`, `potion-voice`,
+  and `POTION_VOICE` all select the same repository; whitespace splits the query into
+  terms that must all match, in any order. Repository names are full of hyphens and
+  dots, which are regex metacharacters, so every useful pattern previously needed
+  escaping — `--match '\-011\-'` is now `--match 011`.
+- `--owner` matches case-insensitively.
+
+### Added
+
+- Troubleshooting guidance for failures the API declines to explain. Org policies
+  such as enforced two-factor auth block acceptance with a message the web UI shows
+  and the API response omits, so an aborted run now points at the org page in a
+  browser when the error isn't self-explanatory.
+
 ## [0.1.1] - 2026-08-20
 
 ### Added
@@ -43,6 +62,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The invitation queue is read once, up front, so the ids acted on are exactly the
   ones shown in the confirmation.
 
-[Unreleased]: https://github.com/jon-the-dev/gh-accept-invite/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/jon-the-dev/gh-accept-invite/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jon-the-dev/gh-accept-invite/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/jon-the-dev/gh-accept-invite/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jon-the-dev/gh-accept-invite/releases/tag/v0.1.0
