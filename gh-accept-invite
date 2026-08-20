@@ -49,6 +49,17 @@ warn() { printf '%s[warn]%s %s\n' "$C_YEL" "$C_OFF" "$*" >&2; }
 die()  { printf '%s[error]%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; exit 1; }
 ok()   { printf '%s[ok]%s %s\n' "$C_GRN" "$C_OFF" "$*"; }
 
+# gh installs an extension by cloning the repo, so VERSION ships alongside the script
+# and is read relative to it rather than baked in at release time.
+version() {
+  script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+  if [ -r "$script_dir/VERSION" ]; then
+    printf 'gh-accept-invite %s\n' "$(cat "$script_dir/VERSION")"
+  else
+    printf 'gh-accept-invite (version unknown)\n'
+  fi
+}
+
 usage() {
   cat <<'EOF'
 gh-accept-invite — triage pending GitHub repository invitations in bulk.
@@ -76,6 +87,7 @@ Options:
   -y, --yes       Skip the confirmation prompt. Required to accept or decline when
                   stdin is not a TTY, since there is nobody there to prompt.
   -h, --help      Show this help.
+  -V, --version   Print the extension version.
 
 Examples:
   gh accept-invite
@@ -109,6 +121,7 @@ while [ $# -gt 0 ]; do
     -n|--dry-run) DRY_RUN=1 ;;
     -y|--yes)  ASSUME_YES=1 ;;
     -h|--help) usage; exit 0 ;;
+    -V|--version) version; exit 0 ;;
     *)         die "unknown argument: $1 (try --help)" ;;
   esac
   shift

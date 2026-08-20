@@ -52,6 +52,7 @@ can't sweep the queue. Both print the selection and prompt before writing anythi
 | `-n`, `--dry-run` | Print the plan, make no API calls. |
 | `-y`, `--yes` | Skip the confirmation prompt. |
 | `-h`, `--help` | Full help. |
+| `-V`, `--version` | Print the extension version. |
 
 Without a TTY on stdin there is nobody to prompt, so `accept` and `decline` refuse to
 act unless `--yes` is explicit. Piping into the command does **not** count as consent:
@@ -101,6 +102,10 @@ set `$GITHUB_TOKEN` probably needs scopes the OAuth token doesn't carry.
 `gh`, authenticated with a token carrying the `repo` scope. No `jq` binary, no
 coreutils — JSON is reduced to TSV by gh's built-in `--jq` and filtered with `awk`.
 The script targets macOS system bash 3.2, so it also runs anywhere newer.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
