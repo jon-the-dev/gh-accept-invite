@@ -17,6 +17,11 @@ set -uo pipefail
 
 readonly API_PATH="/user/repository_invitations"
 
+# A run that fails this many times in a row has hit something systemic — a token the
+# enterprise rejects, a revoked scope, a rate limit — not bad luck on one repo. Bail
+# instead of replaying the same error once per remaining invitation.
+readonly MAX_CONSECUTIVE_FAILURES=3
+
 # Every field the TSV projection emits, in order. Referenced by the awk filters and
 # the read loop below; keep the three in sync.
 #   1 id  2 full_name  3 owner  4 permission  5 visibility  6 inviter  7 date  8 expired
@@ -220,6 +225,8 @@ done_count=0
 skipped=0
 failed=0
 n=0
+streak=0
+aborted=0
 
 while IFS=$'\t' read -r id full_name owner permission visibility inviter date expired; do
   n=$((n + 1))
@@ -231,18 +238,35 @@ while IFS=$'\t' read -r id full_name owner permission visibility inviter date ex
   fi
   if gh api -X "$METHOD" "$API_PATH/$id" --silent 2> "$ERR_LOG"; then
     done_count=$((done_count + 1))
+    streak=0
     printf '  %s[%d/%d]%s %s %s%s%s\n' \
       "$C_DIM" "$n" "$SELECTED" "$C_OFF" "$full_name" "$C_GRN" "$PAST" "$C_OFF"
   else
     failed=$((failed + 1))
+    streak=$((streak + 1))
     printf '  %s[%d/%d]%s %s %sfailed%s\n' \
       "$C_DIM" "$n" "$SELECTED" "$C_OFF" "$full_name" "$C_RED" "$C_OFF"
     [ -s "$ERR_LOG" ] && dim "$(tr '\n' ' ' < "$ERR_LOG")"
+    if [ "$streak" -ge "$MAX_CONSECUTIVE_FAILURES" ]; then
+      aborted=1
+      break
+    fi
   fi
 done < "$SEL_TSV"
 
 printf '\n'
 [ "$skipped" -gt 0 ] && warn "$skipped expired invitation(s) skipped."
+
+if [ "$aborted" -eq 1 ]; then
+  warn "Stopped after $MAX_CONSECUTIVE_FAILURES consecutive failures — $((SELECTED - n)) invitation(s) untried."
+  # GitHub Enterprise policies commonly reject classic PATs outright (token too
+  # old, lifetime cap, SSO). gh prefers $GITHUB_TOKEN over its own OAuth token, so
+  # an env var set for other tooling silently becomes the credential used here.
+  if grep -qi 'personal access token' "$ERR_LOG" && [ -n "${GITHUB_TOKEN:-}" ]; then
+    dim "gh is using \$GITHUB_TOKEN. To retry with gh's own OAuth credential:"
+    dim "  env -u GITHUB_TOKEN gh accept-invite $CMD ..."
+  fi
+fi
 
 if [ "$failed" -gt 0 ]; then
   die "$done_count $PAST, $failed failed."

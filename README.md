@@ -70,6 +70,31 @@ gh accept-invite accept --all --yes         # acts
 - **Declining is permanent.** The inviter has to send a new invitation.
 - Exit status is non-zero if any individual accept or decline failed; the failing
   repo and the API's error are printed inline.
+- **Three consecutive failures stop the run.** A systemic problem — a credential the
+  org rejects, a revoked scope, a rate limit — fails on every invitation, and
+  replaying the same 403 once per repo buries the one line that matters.
+
+## If every accept returns 403
+
+`gh` prefers `$GITHUB_TOKEN` over the credential from `gh auth login`. If that env var
+holds a classic PAT, an enterprise policy can reject it for every request while the
+same accept works fine in the browser:
+
+```
+The '<Company> - Enterprise' enterprise forbids access via a personal access tokens
+(classic) if the token's lifetime is greater than 366 days. (HTTP 403)
+```
+
+`gh auth login` issues an OAuth token (`gho_`), which is a different credential type
+and not subject to classic-PAT policies. If you have both, retry with the env var out
+of the way for just this command:
+
+```sh
+env -u GITHUB_TOKEN gh accept-invite accept --all
+```
+
+Keep the `unset` scoped to the invocation rather than your shell profile — whatever
+set `$GITHUB_TOKEN` probably needs scopes the OAuth token doesn't carry.
 
 ## Requirements
 
