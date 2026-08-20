@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+#
+# gh-accept-invite — list, accept, and decline pending GitHub repository invitations.
+#
+# GitHub's web UI accepts repository invitations one at a time, behind email links
+# and sudo-mode prompts. That does not scale when an org invites you to dozens of
+# repos in a single batch. The REST API exposes the whole pending queue at
+# /user/repository_invitations, so this filters that queue and acts on the entire
+# selection in one pass.
+#
+# Usage: gh accept-invite [list|accept|decline] [options]
+#
+# Targets macOS system bash 3.2 with no coreutils and no jq binary. JSON is reduced
+# to TSV by gh's built-in --jq, then filtered with awk, so gh is the only dependency.
+
+set -uo pipefail
+
+readonly API_PATH="/user/repository_invitations"
+
+# Every field the TSV projection emits, in order. Referenced by the awk filters and
+# the read loop below; keep the three in sync.
+#   1 id  2 full_name  3 owner  4 permission  5 visibility  6 inviter  7 date  8 expired
+readonly TSV_QUERY='.[] | [
+  .id,
+  .repository.full_name,
+  .repository.owner.login,
+  .permissions,
+  (if .repository.private then "private" else "public" end),
+  .inviter.login,
+  (.created_at | split("T")[0]),
+  (if .expired then "expired" else "-" end)
+] | @tsv'
+
+if [ -t 1 ]; then
+  C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_GRN=$'\033[32m'
+  C_DIM=$'\033[2m'; C_BLD=$'\033[1m'; C_OFF=$'\033[0m'
+else
+  C_RED=""; C_YEL=""; C_GRN=""; C_DIM=""; C_BLD=""; C_OFF=""
+fi
+
+info() { printf '    %s\n' "$*"; }
+dim()  { printf '    %s%s%s\n' "$C_DIM" "$*" "$C_OFF"; }
+warn() { printf '%s[warn]%s %s\n' "$C_YEL" "$C_OFF" "$*" >&2; }
+die()  { printf '%s[error]%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; exit 1; }
+ok()   { printf '%s[ok]%s %s\n' "$C_GRN" "$C_OFF" "$*"; }
+
+usage() {
+  cat <<'EOF'
+gh-accept-invite — triage pending GitHub repository invitations in bulk.
+
+Usage:
+  gh accept-invite [list]      [--match REGEX] [--owner LOGIN]
+  gh accept-invite accept      [--match REGEX] [--owner LOGIN] [--all] [--yes] [--dry-run]
+  gh accept-invite decline     [--match REGEX] [--owner LOGIN] [--all] [--yes] [--dry-run]
+
+Commands:
+  list        Show pending invitations. The default when no command is given.
+  accept      Accept the selected invitations.
+  decline     Decline the selected invitations. This cannot be undone; the inviter
+              must send a new invitation.
+
+Selection:
+  --match REGEX   Keep invitations whose owner/repo matches this extended regex.
+  --owner LOGIN   Keep invitations from this owner (exact match).
+  --all           Act on every pending invitation. Required by accept and decline
+                  when no --match or --owner is given, so a bare command cannot
+                  sweep the whole queue by accident.
+
+Options:
+  -n, --dry-run   Print what would be done and exit without calling the API.
+  -y, --yes       Skip the confirmation prompt. Required to accept or decline when
+                  stdin is not a TTY, since there is nobody there to prompt.
+  -h, --help      Show this help.
+
+Examples:
+  gh accept-invite
+  gh accept-invite list --owner surge-ai
+  gh accept-invite accept --match '\-011\-'
+  gh accept-invite accept --all --dry-run
+  gh accept-invite decline --match 'sandbox|scratch'
+
+Notes:
+  Invitations expire 7 days after they are sent. Expired ones are marked in the
+  listing and skipped by accept and decline, since the API rejects them.
+EOF
+}
+
+CMD=""
+MATCH=""
+OWNER=""
+ALL=0
+DRY_RUN=0
+ASSUME_YES=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    list|accept|decline)
+      [ -n "$CMD" ] && die "unexpected argument: $1 (command already set to '$CMD')"
+      CMD="$1"
+      ;;
+    --match)   [ $# -ge 2 ] || die "--match needs a regex"; MATCH="$2"; shift ;;
+    --owner)   [ $# -ge 2 ] || die "--owner needs a login"; OWNER="$2"; shift ;;
+    --all)     ALL=1 ;;
+    -n|--dry-run) DRY_RUN=1 ;;
+    -y|--yes)  ASSUME_YES=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *)         die "unknown argument: $1 (try --help)" ;;
+  esac
+  shift
+done
+
+[ -n "$CMD" ] || CMD="list"
+
+if [ "$CMD" != "list" ] && [ "$ALL" -eq 0 ] && [ -z "$MATCH" ] && [ -z "$OWNER" ]; then
+  die "$CMD needs --match, --owner, or --all so the whole queue is never swept by accident"
+fi
+
+WORK_DIR=$(mktemp -d) || die "could not create a temp directory"
+trap 'rm -rf "$WORK_DIR"' EXIT
+readonly ALL_TSV="$WORK_DIR/all.tsv"
+readonly SEL_TSV="$WORK_DIR/selected.tsv"
+readonly ERR_LOG="$WORK_DIR/err.log"
+
+count_lines() { wc -l < "$1" | tr -d ' '; }
+
+# Reduce the paginated invitation list to TSV. --paginate walks every page, so this
+# is the only network read the script makes; both filtering and acting work from the
+# snapshot, which keeps ids consistent with what the user was shown.
+if ! gh api --paginate "$API_PATH" --jq "$TSV_QUERY" > "$ALL_TSV" 2> "$ERR_LOG"; then
+  [ -s "$ERR_LOG" ] && cat "$ERR_LOG" >&2
+  die "could not read $API_PATH (is gh authenticated with the 'repo' scope?)"
+fi
+
+awk -F'\t' -v re="$MATCH" -v own="$OWNER" '
+  re  != "" && $2 !~ re  { next }
+  own != "" && $3 != own { next }
+                         { print }
+' "$ALL_TSV" > "$SEL_TSV" || die "invalid --match regex: $MATCH"
+
+TOTAL=$(count_lines "$ALL_TSV")
+SELECTED=$(count_lines "$SEL_TSV")
+
+if [ "$TOTAL" -eq 0 ]; then
+  info "No pending repository invitations."
+  exit 0
+fi
+
+# Column widths come from the data, so long org/repo names stay aligned without
+# truncating anything the user might want to grep out of the output.
+print_table() {
+  awk -F'\t' '
+    { rows[NR] = $0; if (length($2) > w) w = length($2) }
+    END {
+      if (NR == 0) exit
+      printf "  %-*s  %-6s  %-7s  %-18s  %s\n", w, "REPOSITORY", "ACCESS", "VIS", "INVITED BY", "SINCE"
+      for (i = 1; i <= NR; i++) {
+        split(rows[i], f, "\t")
+        printf "  %-*s  %-6s  %-7s  %-18s  %s%s\n", \
+          w, f[2], f[4], f[5], f[6], f[7], (f[8] == "expired" ? "  (expired)" : "")
+      }
+    }
+  ' "$1"
+}
+
+summarize_selection() {
+  if [ "$SELECTED" -eq "$TOTAL" ]; then
+    info "$SELECTED pending invitation(s)."
+  else
+    info "$SELECTED of $TOTAL pending invitation(s) match."
+  fi
+}
+
+if [ "$CMD" = "list" ]; then
+  if [ "$SELECTED" -eq 0 ]; then
+    info "No pending invitations match (queue holds $TOTAL)."
+    exit 0
+  fi
+  print_table "$SEL_TSV"
+  printf '\n'
+  summarize_selection
+  exit 0
+fi
+
+if [ "$SELECTED" -eq 0 ]; then
+  info "No pending invitations match (queue holds $TOTAL). Nothing to $CMD."
+  exit 0
+fi
+
+if [ "$CMD" = "accept" ]; then
+  METHOD="PATCH"; GERUND="Accepting"; PAST="accepted"
+else
+  METHOD="DELETE"; GERUND="Declining"; PAST="declined"
+fi
+
+print_table "$SEL_TSV"
+printf '\n'
+summarize_selection
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  dim "Dry run: would $CMD $SELECTED invitation(s). No API calls made."
+  exit 0
+fi
+
+if [ "$ASSUME_YES" -eq 0 ]; then
+  # Never fall through to acting when there is no TTY to prompt on. A piped or
+  # scripted invocation must opt in with --yes; silently assuming consent here
+  # turns "echo n | gh accept-invite accept" into an accept.
+  [ -t 0 ] || die "stdin is not a TTY, so there is nobody to confirm with — pass --yes to $CMD anyway"
+  [ "$CMD" = "decline" ] && warn "Declining is permanent — the inviter must re-invite you."
+  printf '\n%s%s %s invitation(s)? [y/N]%s ' "$C_BLD" "${CMD}" "$SELECTED" "$C_OFF"
+  read -r reply
+  case "$reply" in
+    [yY]|[yY][eE][sS]) ;;
+    *) info "Aborted."; exit 1 ;;
+  esac
+fi
+
+printf '\n'
+done_count=0
+skipped=0
+failed=0
+n=0
+
+while IFS=$'\t' read -r id full_name owner permission visibility inviter date expired; do
+  n=$((n + 1))
+  if [ "$expired" = "expired" ]; then
+    skipped=$((skipped + 1))
+    printf '  %s[%d/%d]%s %s %sskipped (expired)%s\n' \
+      "$C_DIM" "$n" "$SELECTED" "$C_OFF" "$full_name" "$C_YEL" "$C_OFF"
+    continue
+  fi
+  if gh api -X "$METHOD" "$API_PATH/$id" --silent 2> "$ERR_LOG"; then
+    done_count=$((done_count + 1))
+    printf '  %s[%d/%d]%s %s %s%s%s\n' \
+      "$C_DIM" "$n" "$SELECTED" "$C_OFF" "$full_name" "$C_GRN" "$PAST" "$C_OFF"
+  else
+    failed=$((failed + 1))
+    printf '  %s[%d/%d]%s %s %sfailed%s\n' \
+      "$C_DIM" "$n" "$SELECTED" "$C_OFF" "$full_name" "$C_RED" "$C_OFF"
+    [ -s "$ERR_LOG" ] && dim "$(tr '\n' ' ' < "$ERR_LOG")"
+  fi
+done < "$SEL_TSV"
+
+printf '\n'
+[ "$skipped" -gt 0 ] && warn "$skipped expired invitation(s) skipped."
+
+if [ "$failed" -gt 0 ]; then
+  die "$done_count $PAST, $failed failed."
+fi
+
+ok "$done_count invitation(s) $PAST."

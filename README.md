@@ -1,0 +1,82 @@
+# gh-accept-invite
+
+A [GitHub CLI](https://cli.github.com) extension for triaging repository invitations in bulk.
+
+GitHub's web UI accepts invitations one at a time, behind email links and sudo-mode
+prompts. That falls apart the moment an org invites you to seventy repos at once. The
+REST API exposes the whole pending queue at `/user/repository_invitations`, so this
+filters that queue and acts on the entire selection in one pass.
+
+## Install
+
+```sh
+gh extension install jon-the-dev/gh-accept-invite
+```
+
+## Usage
+
+```sh
+gh accept-invite                              # list everything pending
+gh accept-invite list --owner acme-corp       # list one org's invitations
+gh accept-invite accept --match '\-011\-'     # accept a subset
+gh accept-invite accept --all --dry-run       # preview the full sweep
+gh accept-invite decline --match 'sandbox'    # decline the noise
+```
+
+`list` is the default command, so a bare `gh accept-invite` shows the queue:
+
+```
+  REPOSITORY                       ACCESS  VIS      INVITED BY        SINCE
+  acme-corp/widget-api             write   private  someone           2026-08-20
+  acme-corp/widget-web             write   private  someone           2026-08-20
+  acme-corp/legacy-scratch         read    private  someone           2026-08-14  (expired)
+
+    3 pending invitation(s).
+```
+
+### Selection
+
+| Flag | Effect |
+| --- | --- |
+| `--match REGEX` | Keep invitations whose `owner/repo` matches this extended regex. |
+| `--owner LOGIN` | Keep invitations from this owner (exact match). |
+| `--all` | Act on every pending invitation. |
+
+`accept` and `decline` refuse to run without one of the three, so a mistyped command
+can't sweep the queue. Both print the selection and prompt before writing anything.
+
+### Options
+
+| Flag | Effect |
+| --- | --- |
+| `-n`, `--dry-run` | Print the plan, make no API calls. |
+| `-y`, `--yes` | Skip the confirmation prompt. |
+| `-h`, `--help` | Full help. |
+
+Without a TTY on stdin there is nobody to prompt, so `accept` and `decline` refuse to
+act unless `--yes` is explicit. Piping into the command does **not** count as consent:
+
+```sh
+echo n | gh accept-invite accept --all      # refuses, exits 1
+gh accept-invite accept --all --yes         # acts
+```
+
+## Behaviour worth knowing
+
+- **Invitations expire after 7 days.** Expired ones are marked in the listing and
+  skipped by `accept` and `decline`, since the API rejects them.
+- **The queue is read once**, up front, and every subsequent action uses that
+  snapshot — the ids acted on are exactly the ones you were shown.
+- **Declining is permanent.** The inviter has to send a new invitation.
+- Exit status is non-zero if any individual accept or decline failed; the failing
+  repo and the API's error are printed inline.
+
+## Requirements
+
+`gh`, authenticated with a token carrying the `repo` scope. No `jq` binary, no
+coreutils — JSON is reduced to TSV by gh's built-in `--jq` and filtered with `awk`.
+The script targets macOS system bash 3.2, so it also runs anywhere newer.
+
+## License
+
+AGPL-3.0. See [LICENSE](LICENSE).
